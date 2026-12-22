@@ -423,15 +423,44 @@ impl Capture for PortalCapture {
 pub struct RemoteInput {
     session: Rc<PortalSession>,
     held: freefall_client_core::plan::Held,
-    keyboard_primed: bool,
+    pointer_primed: bool,
+}
+
+/// The first absolute move also creates the legacy portal's virtual pointer.
+/// Some compositors constrain that move to the edge of the desktop while
+/// the device starts. Repeat the move and give the compositor time to update
+/// the surface under the pointer before sending a button event.
+fn post_with_pointer_warmup(
+    primed: &mut bool,
+    op: &Op,
+    mut emit: impl FnMut(&Op) -> Result<(), String>,
+) -> Result<(), String> {
+    if !*primed && matches!(op, Op::Motion { .. }) {
+        let settle = Op::Sleep { ms: 75 };
+        emit(op)?;
+        emit(&settle)?;
+        emit(op)?;
+        emit(&Op::Sleep { ms: 1_200 })?;
+        emit(op)?;
+        *primed = true;
+        return Ok(());
+    }
+    emit(op)
 }
 
 impl RemoteInput {
     pub fn new(session: Rc<PortalSession>) -> Self {
+        // On seats without a physical keyboard, a first click can be
+        // delivered before the target gets keyboard focus. Create the
+        // virtual keyboard after consent, before processing any clicks.
+        for op in input::portal_keyboard_start() {
+            // Compositors can decline the deliberately unmapped symbol.
+            let _ = Self::emit_op(&session, &op);
+        }
         RemoteInput {
             session,
             held: freefall_client_core::plan::Held::default(),
-            keyboard_primed: false,
+            pointer_primed: false,
         }
     }
 
@@ -489,14 +518,7 @@ impl Input for RemoteInput {
             return input::ElementsOnly.post(events, mode, target);
         }
         input::post_events(&mut self.held, events, |op| {
-            if let Some(priming) = input::prime_portal_keyboard(&mut self.keyboard_primed, op) {
-                for init in &priming {
-                    // Some portals reject unmapped symbols. Still allow time
-                    // for device setup, then report errors on the real input.
-                    let _ = Self::emit_op(&self.session, init);
-                }
-            }
-            Self::emit_op(&self.session, op)
+            post_with_pointer_warmup(&mut self.pointer_primed, op, |op| Self::emit_op(&self.session, op))
         })?;
         Ok("hid-events")
     }
@@ -597,6 +619,84 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freefall_client_core::lines::Button;
+
+    #[test]
+    fn first_portal_click_repositions_the_new_pointer_before_pressing() {
+        let mut primed = false;
+        let mut posted = Vec::new();
+        let first = Op::Motion { x: 123.5, y: 76.0 };
+        let second = Op::Motion { x: 100.0, y: 50.0 };
+        let press = Op::Button {
+            button: Button::Left,
+            press: true,
+        };
+        for op in [&first, &press, &second] {
+            post_with_pointer_warmup(&mut primed, op, |op| {
+                posted.push(op.clone());
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(
+            posted,
+            [
+                first.clone(),
+                Op::Sleep { ms: 75 },
+                first.clone(),
+                Op::Sleep { ms: 1_200 },
+                first,
+                press,
+                second
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_pointer_warmup_is_retried_and_does_not_post_a_click() {
+        let mut primed = false;
+        let mut posted = Vec::new();
+        let events = [
+            PlannedEvent::MouseMove { x: 50.0, y: 80.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+        ];
+        let mut held = freefall_client_core::plan::Held::default();
+        let result = input::post_events(&mut held, &events, |op| {
+            post_with_pointer_warmup(&mut primed, op, |op| {
+                posted.push(op.clone());
+                if posted.len() == 3 {
+                    Err("motion failed".into())
+                } else {
+                    Ok(())
+                }
+            })
+        });
+        assert_eq!(result, Err("motion failed".into()));
+        assert!(!primed);
+        assert!(held.names().is_empty());
+        assert!(!posted.iter().any(|op| matches!(op, Op::Button { .. })));
+
+        posted.clear();
+        input::post_events(&mut held, &events, |op| {
+            post_with_pointer_warmup(&mut primed, op, |op| {
+                posted.push(op.clone());
+                Ok(())
+            })
+        })
+        .unwrap();
+        assert!(primed);
+        assert!(matches!(
+            posted.as_slice(),
+            [
+                Op::Motion { .. },
+                Op::Sleep { .. },
+                Op::Motion { .. },
+                Op::Sleep { .. },
+                Op::Motion { .. },
+                Op::Button { .. }
+            ]
+        ));
+    }
 
     fn streams(props: HashMap<&'static str, Value<'static>>) -> Vec<Stream> {
         parse_streams(&Value::Value(Box::new(Value::from(vec![(99u32, props)]))))

@@ -80,14 +80,11 @@ pub fn ops(events: &[PlannedEvent]) -> Result<Vec<Op>, String> {
 
 /// The portal's legacy input API has no keyboard-ready notification.
 /// Initialize the virtual keyboard with an unmapped XKB symbol, then give
-/// the compositor a turn to install the device before the first real key.
-pub fn prime_portal_keyboard(primed: &mut bool, op: &Op) -> Option<[Op; 3]> {
-    if *primed || !matches!(op, Op::Key { press: true, .. }) {
-        return None;
-    }
-    *primed = true;
+/// the compositor a turn to install it. A seat without a keyboard can
+/// otherwise receive pointer events before the application has key focus.
+pub fn portal_keyboard_start() -> [Op; 3] {
     const VOID_SYMBOL: u32 = 0x00ff_ffff;
-    Some([
+    [
         Op::Key {
             keysym: VOID_SYMBOL,
             press: true,
@@ -97,7 +94,7 @@ pub fn prime_portal_keyboard(primed: &mut bool, op: &Op) -> Option<[Op; 3]> {
             press: false,
         },
         Op::Sleep { ms: 75 },
-    ])
+    ]
 }
 
 /// Emit `events` one `PlannedEvent` at a time while tracking held keys and buttons.
@@ -175,22 +172,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn portal_keyboard_primes_once_before_the_first_key_press() {
-        let mut primed = false;
-        let motion = Op::Motion { x: 10.0, y: 20.0 };
-        let down = Op::Key {
-            keysym: b'f'.into(),
-            press: true,
-        };
-        let up = Op::Key {
-            keysym: b'f'.into(),
-            press: false,
-        };
-        assert_eq!(prime_portal_keyboard(&mut primed, &motion), None);
-        assert_eq!(prime_portal_keyboard(&mut primed, &up), None);
+    fn portal_keyboard_starts_without_a_mapped_keypress() {
         assert_eq!(
-            prime_portal_keyboard(&mut primed, &down),
-            Some([
+            portal_keyboard_start(),
+            [
                 Op::Key {
                     keysym: 0x00ff_ffff,
                     press: true,
@@ -200,9 +185,8 @@ mod tests {
                     press: false,
                 },
                 Op::Sleep { ms: 75 },
-            ])
+            ]
         );
-        assert_eq!(prime_portal_keyboard(&mut primed, &down), None);
     }
 
     #[test]
