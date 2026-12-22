@@ -39,9 +39,15 @@ headless binaries refuse it).
 ## Linux client
 
 ```
-freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
-               [--max-width N]
+freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive]
+               [--private NAME|pid:N] [--max-width N] [--launch-desktop ID.desktop]
 ```
+
+Start Drive with `--launch-desktop org.example.App.desktop` to open an exact
+installed app before capture. This uses `gtk-launch` and preserves the desktop
+entry's arguments, including the profile chosen by a pinned browser app.
+Launching requires Drive consent and a task. On Wayland, choose the opened
+window in the portal picker when running with `--private`.
 
 Screenshots are scaled down by a whole factor to at most 1920 px wide.
 `--max-width N` (320 to 7680) sets another cap. A vision model on this

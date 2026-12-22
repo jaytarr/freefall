@@ -118,6 +118,8 @@ pub fn with_cause(why: String, cause: Option<String>) -> String {
 /// The Linux client's own flag, after the shared ones in `--help`.
 pub const MAX_WIDTH_USAGE: &str = "       [--max-width N]  scale screenshots down to at most N px wide (default 1920; \
      1280 helps a slow model on this computer, public #1225)";
+const LAUNCH_DESKTOP_USAGE: &str =
+    "       [--launch-desktop ID.desktop]  launch an installed desktop entry before a Drive task";
 
 /// Smallest and largest `--max-width`.
 pub const MAX_WIDTH_RANGE: std::ops::RangeInclusive<u32> = 320..=7680;
@@ -150,29 +152,62 @@ pub fn take_max_width(args: Vec<String>) -> Result<(Vec<String>, Option<u32>), S
     Ok((rest, width))
 }
 
+fn is_desktop_id(id: &str) -> bool {
+    id.strip_suffix(".desktop")
+        .is_some_and(|stem| !stem.is_empty() && !stem.contains('/'))
+}
+
+fn take_launch_desktop(args: Vec<String>) -> Result<(Vec<String>, Option<String>), String> {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut desktop = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--launch-desktop" => {
+                if desktop.is_some() {
+                    return Err("--launch-desktop may only be given once".into());
+                }
+                desktop = Some(
+                    args.next()
+                        .filter(|id| is_desktop_id(id))
+                        .ok_or("--launch-desktop needs an installed desktop ID ending in .desktop")?,
+                );
+            }
+            "--brain" | "--text" | "--mode" | "--private" | "--seconds" | "--max-width" => {
+                rest.push(arg);
+                rest.extend(args.next());
+            }
+            _ => rest.push(arg),
+        }
+    }
+    Ok((rest, desktop))
+}
+
 /// Split `--mode drive` out so the shared parser keeps refusing bare drive mode
 /// on headless clients without an explicit consent flow.
 pub fn take_drive_mode(args: Vec<String>) -> (Vec<String>, bool) {
     let mut out = Vec::with_capacity(args.len());
     let mut drive = false;
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--mode" && args.get(i + 1).is_some_and(|v| v.eq_ignore_ascii_case("drive")) {
-            out.push("--mode".into());
-            out.push("guide".into());
-            drive = true;
-            i += 2;
-            continue;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--mode" => {
+                out.push(arg);
+                if let Some(mode) = args.next() {
+                    drive = mode.eq_ignore_ascii_case("drive");
+                    out.push(if drive { "guide".into() } else { mode });
+                }
+            }
+            "--drive" => {
+                out.extend(["--mode".into(), "guide".into()]);
+                drive = true;
+            }
+            "--brain" | "--text" | "--private" | "--seconds" | "--max-width" => {
+                out.push(arg);
+                out.extend(args.next());
+            }
+            _ => out.push(arg),
         }
-        if args[i] == "--drive" {
-            out.push("--mode".into());
-            out.push("guide".into());
-            drive = true;
-            i += 1;
-            continue;
-        }
-        out.push(args[i].clone());
-        i += 1;
     }
     (out, drive)
 }
@@ -360,12 +395,17 @@ pub fn classify_open_target(target: &str) -> &'static str {
 }
 
 /// Run against the brain with the real Linux backends.
-pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+pub fn run_real(a: &Args, launch_desktop: Option<&str>, output: impl FnMut(String)) -> Result<(), String> {
     let drive_consent = if a.mode == Mode::Drive {
         confirm_drive_consent(a.yes)?
     } else {
         false
     };
+    // The desktop entry may create a window the user needs to pick in the
+    // Wayland portal, so launch it before starting capture.
+    if let Some(id) = launch_desktop {
+        linux_open(id)?;
+    }
     let real = real_backends(a.mode, a.private.as_deref())?;
     let monitor = require_monitor(a.mode, real.monitor).map_err(|why| with_cause(why, real.monitor_error))?;
     let hooks = RunHooks {
@@ -404,6 +444,13 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let (args, launch_desktop) = match take_launch_desktop(args) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     let (args, want_drive) = take_drive_mode(args);
     let (args, max_width) = match take_max_width(args) {
         Ok(split) => split,
@@ -421,12 +468,18 @@ pub fn main() -> i32 {
             eprintln!("{e}");
             if e.starts_with("usage:") || e.contains("\nusage:") {
                 eprintln!("{MAX_WIDTH_USAGE}");
+                eprintln!("       [--mode drive]  use the real mouse and keyboard with consent");
+                eprintln!("{LAUNCH_DESKTOP_USAGE}");
             }
             return 2;
         }
     };
     if want_drive {
         a.mode = Mode::Drive;
+    }
+    if launch_desktop.is_some() && (a.fake || a.mode != Mode::Drive || a.text.is_none()) {
+        eprintln!("--launch-desktop requires a real Drive task");
+        return 2;
     }
     let print = |line: String| println!("{line}");
     // A run without --text only checks the connection: it builds no screen
@@ -436,7 +489,7 @@ pub fn main() -> i32 {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
     } else {
-        run_real(&a, print)
+        run_real(&a, launch_desktop.as_deref(), print)
     };
     runner::exit_code(result)
 }
@@ -657,6 +710,17 @@ mod linux {
                 OpenOutcome::folder()
             });
         }
+        if trimmed.ends_with(".desktop") {
+            if !is_desktop_id(trimmed) {
+                return Err("open needs a desktop ID, without a path".into());
+            }
+            launch_desktop(trimmed)?;
+            return Ok(OpenOutcome::app(trimmed));
+        }
+        if let Some(id) = find_desktop_id(trimmed) {
+            launch_desktop(&id)?;
+            return Ok(OpenOutcome::app(trimmed));
+        }
         let cmd = resolve_app_binary(trimmed).ok_or_else(|| "open_not_found".to_string())?;
         Command::new(&cmd)
             .stdin(Stdio::null())
@@ -670,9 +734,6 @@ mod linux {
     fn resolve_app_binary(name: &str) -> Option<String> {
         let candidate = name.trim();
         let lower = candidate.to_ascii_lowercase().replace(' ', "-");
-        if let Some(exec) = find_desktop_exec(candidate) {
-            return Some(exec);
-        }
         let path_var = std::env::var("PATH").unwrap_or_default();
         for trial in [candidate, lower.as_str()] {
             if path_var
@@ -685,14 +746,39 @@ mod linux {
         None
     }
 
-    fn find_desktop_exec(name: &str) -> Option<String> {
-        let mut dirs = vec![std::path::PathBuf::from("/usr/share/applications")];
-        if let Ok(home) = std::env::var("HOME") {
-            dirs.push(std::path::PathBuf::from(home).join(".local/share/applications"));
+    fn launch_desktop(id: &str) -> Result<(), String> {
+        // Use the desktop launcher so the complete Exec line (profile, app
+        // ID, field codes) and D-Bus activation are handled by the desktop.
+        let status = std::process::Command::new("gtk-launch")
+            .args(["--", id])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| format!("could not run gtk-launch for {id:?}: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("gtk-launch failed for {id:?}: {status}"))
         }
+    }
+
+    fn find_desktop_id(name: &str) -> Option<String> {
+        use std::path::PathBuf;
+        let data_home = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+        let data_dirs = std::env::var_os("XDG_DATA_DIRS")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        let mut seen = std::collections::HashSet::new();
         let needle = name.trim().to_ascii_lowercase();
-        for dir in dirs {
-            let Ok(entries) = std::fs::read_dir(dir) else {
+        for dir in data_home
+            .into_iter()
+            .chain(std::env::split_paths(&data_dirs).filter(|p| p.is_absolute()))
+        {
+            let Ok(entries) = std::fs::read_dir(dir.join("applications")) else {
                 continue;
             };
             for entry in entries.flatten() {
@@ -703,9 +789,14 @@ mod linux {
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     continue;
                 };
-                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                if let Some(bin) = match_desktop_entry(&text, stem, &needle) {
-                    return Some(bin);
+                let Some(id) = entry.file_name().into_string().ok() else {
+                    continue;
+                };
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                if match_desktop_entry(&text, id.trim_end_matches(".desktop"), &needle).is_some() {
+                    return Some(id);
                 }
             }
         }
@@ -872,6 +963,10 @@ mod tests {
         assert!(!drive);
         assert_eq!(rest, s(&["--mode", "dry-run"]));
 
+        let (rest, drive) = take_drive_mode(s(&["--drive", "--mode", "dry-run", "--text", "--drive"]));
+        assert!(!drive);
+        assert_eq!(runner::parse_args(&rest).unwrap().text.as_deref(), Some("--drive"));
+
         assert_eq!(classify_open_target("https://broadcastwell.com"), "url");
         assert_eq!(classify_open_target("http://localhost:8000"), "url");
         assert_eq!(classify_open_target("mailto:test@example.com"), "url");
@@ -906,5 +1001,27 @@ mod tests {
             match_desktop_entry(brave, "brave", "brave browser"),
             Some("brave".into())
         );
+    }
+
+    #[test]
+    fn desktop_launch_is_an_exact_id_and_does_not_consume_task_text() {
+        let (rest, id) = take_launch_desktop(s(&[
+            "--text",
+            "--launch-desktop",
+            "--launch-desktop",
+            "org.example.App.desktop",
+        ]))
+        .unwrap();
+        assert_eq!(rest, s(&["--text", "--launch-desktop"]));
+        assert_eq!(id.as_deref(), Some("org.example.App.desktop"));
+
+        for args in [
+            vec!["--launch-desktop"],
+            vec!["--launch-desktop", "example"],
+            vec!["--launch-desktop", "../example.desktop"],
+            vec!["--launch-desktop", "a.desktop", "--launch-desktop", "b.desktop"],
+        ] {
+            assert!(take_launch_desktop(s(&args)).is_err(), "{args:?}");
+        }
     }
 }
