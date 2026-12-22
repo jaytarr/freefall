@@ -159,7 +159,7 @@ impl Portal {
             let token = self.token();
             let mut o = Options::new();
             o.insert("handle_token", Value::from(token.as_str()));
-            o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
+            o.insert("types", Value::from(portal::DRIVE_DEVICES));
             self.request(RD, "SelectDevices", &token, &(&handle, o))?;
         }
         let available_cursor_modes = self.available_cursor_modes(SC);
@@ -178,6 +178,9 @@ impl Portal {
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
+        if remote {
+            portal::require_drive_devices(results.get("devices").and_then(|value| u32::try_from(value).ok()))?;
+        }
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
         if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
@@ -420,6 +423,7 @@ impl Capture for PortalCapture {
 pub struct RemoteInput {
     session: Rc<PortalSession>,
     held: freefall_client_core::plan::Held,
+    keyboard_primed: bool,
 }
 
 impl RemoteInput {
@@ -427,6 +431,7 @@ impl RemoteInput {
         RemoteInput {
             session,
             held: freefall_client_core::plan::Held::default(),
+            keyboard_primed: false,
         }
     }
 
@@ -483,7 +488,16 @@ impl Input for RemoteInput {
         if mode != Mode::Drive {
             return input::ElementsOnly.post(events, mode, target);
         }
-        input::post_events(&mut self.held, events, |op| Self::emit_op(&self.session, op))?;
+        input::post_events(&mut self.held, events, |op| {
+            if let Some(priming) = input::prime_portal_keyboard(&mut self.keyboard_primed, op) {
+                for init in &priming {
+                    // Some portals reject unmapped symbols. Still allow time
+                    // for device setup, then report errors on the real input.
+                    let _ = Self::emit_op(&self.session, init);
+                }
+            }
+            Self::emit_op(&self.session, op)
+        })?;
         Ok("hid-events")
     }
 

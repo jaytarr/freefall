@@ -47,7 +47,9 @@ Start Drive with `--launch-desktop org.example.App.desktop` to open an exact
 installed app before capture. This uses `gtk-launch` and preserves the desktop
 entry's arguments, including the profile chosen by a pinned browser app.
 Launching requires Drive consent and a task. On Wayland, choose the opened
-window in the portal picker when running with `--private`.
+window in the portal picker when running with `--private`. Enable keyboard and
+pointer control as well. Some desktops enable the Share button as soon as
+control is enabled, so check that the intended window is selected before sharing.
 
 Screenshots are scaled down by a whole factor to at most 1920 px wide.
 `--max-width N` (320 to 7680) sets another cap. A vision model on this

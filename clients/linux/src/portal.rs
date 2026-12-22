@@ -22,6 +22,7 @@ pub const SOURCE_WINDOW: u32 = 2;
 /// RemoteDesktop device types.
 pub const DEVICE_KEYBOARD: u32 = 1;
 pub const DEVICE_POINTER: u32 = 2;
+pub const DRIVE_DEVICES: u32 = DEVICE_KEYBOARD | DEVICE_POINTER;
 /// ScreenCast cursor mode: drawn into the frames (so the model sees it).
 pub const CURSOR_EMBEDDED: u32 = 2;
 /// How long a started stream may take to deliver its first frame.
@@ -53,6 +54,16 @@ pub fn response(code: u32) -> Result<(), String> {
         0 => Ok(()),
         1 => Err("the user cancelled the portal dialog".into()),
         _ => Err("the portal request failed".into()),
+    }
+}
+
+/// A portal can share a window without granting control. Check what was
+/// granted before connecting the stream or starting the task.
+pub fn require_drive_devices(granted: Option<u32>) -> Result<(), String> {
+    if granted.is_some_and(|mask| mask & DRIVE_DEVICES == DRIVE_DEVICES) {
+        Ok(())
+    } else {
+        Err("Wayland Drive needs keyboard and pointer access. Select a source and allow remote interaction in the desktop sharing dialog.".into())
     }
 }
 
@@ -184,6 +195,16 @@ pub fn wait_for_first_frame(ready: &mpsc::Receiver<Result<(), String>>, timeout:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_rejects_missing_or_partial_device_grants() {
+        for granted in [None, Some(0), Some(DEVICE_POINTER), Some(DEVICE_KEYBOARD)] {
+            let error = require_drive_devices(granted).unwrap_err();
+            assert!(error.contains("keyboard and pointer"), "{error}");
+        }
+        assert!(require_drive_devices(Some(DRIVE_DEVICES)).is_ok());
+        assert!(require_drive_devices(Some(DRIVE_DEVICES | 4)).is_ok());
+    }
 
     fn node(id: u32, serial: Option<u64>) -> RemoteNode {
         RemoteNode { id, serial }

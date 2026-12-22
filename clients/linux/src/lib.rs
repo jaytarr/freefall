@@ -395,7 +395,7 @@ pub fn classify_open_target(target: &str) -> &'static str {
 }
 
 /// Run against the brain with the real Linux backends.
-pub fn run_real(a: &Args, launch_desktop: Option<&str>, output: impl FnMut(String)) -> Result<(), String> {
+pub fn run_real(a: &Args, launch_desktop: Option<&str>, mut output: impl FnMut(String)) -> Result<(), String> {
     let drive_consent = if a.mode == Mode::Drive {
         confirm_drive_consent(a.yes)?
     } else {
@@ -405,6 +405,15 @@ pub fn run_real(a: &Args, launch_desktop: Option<&str>, output: impl FnMut(Strin
     // Wayland portal, so launch it before starting capture.
     if let Some(id) = launch_desktop {
         linux_open(id)?;
+    }
+    if drive_consent && display::detect(&|k| std::env::var(k).ok()) == display::DisplayServer::Wayland {
+        let source = a
+            .private
+            .as_ref()
+            .map_or_else(|| "a display".into(), |app| format!("the window for {app:?}"));
+        output(format!(
+            "In the desktop sharing dialog, select {source} and allow keyboard and pointer control before you share."
+        ));
     }
     let real = real_backends(a.mode, a.private.as_deref())?;
     let monitor = require_monitor(a.mode, real.monitor).map_err(|why| with_cause(why, real.monitor_error))?;
