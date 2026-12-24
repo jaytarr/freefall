@@ -3,7 +3,7 @@
 //! EditableText). Generic over the D-Bus seam so it is tested on any OS.
 
 use freefall_client_core::backend::{Accessibility, AxAction};
-use freefall_client_core::privacy::{AxNode, ProcessProbe, TargetBinding};
+use freefall_client_core::privacy::{AxNode, ProcessProbe, SECURE_ROLE, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
 use crate::atspi::{self, Listed, PRESS_ACTIONS, Source, WindowTarget};
@@ -69,6 +69,14 @@ impl<S: Source> Accessibility for AtspiAx<S> {
         .clone();
         if let Some(window) = &self.window {
             window.check_element(&mut self.src, self.probe.as_ref(), &found)?;
+        }
+        if element.role == SECURE_ROLE {
+            // A password field: focus only. Its text is never read or set
+            // through AT-SPI; the session types keys after the user's yes.
+            return match action {
+                AxAction::Press | AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
+                AxAction::Insert(_) => Err("bad_command: a password field is never typed into by element".into()),
+            };
         }
         match action {
             AxAction::Press => self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press"),
@@ -139,16 +147,37 @@ mod tests {
         assert_eq!(ax.act(owner, go, &AxAction::Press), Ok("ax-press"));
         assert_eq!(ax.src.acted, vec![("press".into(), obj(":1.5", "/go"))]);
 
+        let password = table.iter().find(|e| e.role == SECURE_ROLE).unwrap();
+        assert_eq!((password.title.as_ref(), password.value.as_ref()), (None, None));
+        assert!(
+            ax.act(owner, password, &AxAction::Insert("test input".into()))
+                .unwrap_err()
+                .contains("never typed into by element")
+        );
+        assert_eq!(ax.act(owner, password, &AxAction::Focus), Ok("ax-focus"));
+        assert_eq!(ax.src.acted.last(), Some(&("focus".into(), obj(":1.5", "/pw"))));
+
+        let password_object = obj(":1.5", "/pw");
         let go_object = obj(":1.5", "/go");
         ax.src
             .nodes
             .get_mut(&first)
             .unwrap()
             .1
-            .retain(|child| child != &go_object);
-        ax.src.nodes.get_mut(&sibling).unwrap().1.push(go_object);
+            .retain(|child| child != &go_object && child != &password_object);
+        ax.src
+            .nodes
+            .get_mut(&sibling)
+            .unwrap()
+            .1
+            .extend([go_object, password_object]);
         assert!(
             ax.act(owner, go, &AxAction::Press)
+                .unwrap_err()
+                .contains("outside the selected window")
+        );
+        assert!(
+            ax.act(owner, password, &AxAction::Focus)
                 .unwrap_err()
                 .contains("outside the selected window")
         );
@@ -160,12 +189,14 @@ mod tests {
                 .contains("stale_target")
         );
         assert!(ax.tree(owner, region, size).unwrap_err().contains("stale_target"));
-        assert_eq!(ax.src.acted.len(), 1);
+        assert_eq!(ax.src.acted.len(), 2);
         let mut capture = crate::window::WindowCapture::new(ax.src, probe(), window).unwrap();
         let plan = CapturePlan {
             region,
             keep: Some(vec![region]),
             windows: Some(1),
+            hide: Vec::new(),
+            hide_password_managers: true,
         };
         assert!(capture.grab(1, &plan).unwrap_err().contains("stale_target"));
     }
@@ -199,18 +230,30 @@ mod tests {
         assert_eq!(ax.act(target, &moved, &AxAction::Press), Err("stale_target".into()));
         let other = TargetBinding { pid: 20, start_time: 9 };
         assert_eq!(ax.act(other, &go, &AxAction::Press), Err("stale_target".into()));
-        // A password field is never in the table, so it can not be typed into.
-        let pw = AxElement {
+        // A password field is listed by role and frame only: focus and
+        // press only focus it; it is never typed into through AT-SPI (the
+        // session posts keys after the user's yes).
+        let pw = table.iter().find(|e| e.role == "password").unwrap().clone();
+        assert_eq!((pw.title.as_ref(), pw.value.as_ref()), (None, None));
+        ax.src.acted.clear();
+        assert_eq!(ax.act(target, &pw, &AxAction::Focus), Ok("ax-focus"));
+        assert_eq!(ax.act(target, &pw, &AxAction::Press), Ok("ax-focus"));
+        assert!(ax.act(target, &pw, &AxAction::Insert("x".into())).is_err());
+        assert_eq!(
+            ax.src.acted,
+            vec![
+                ("focus".into(), obj(":1.5", "/pw")),
+                ("focus".into(), obj(":1.5", "/pw"))
+            ]
+        );
+        // The old named row is not there.
+        let named = AxElement {
             role: "field".into(),
             title: Some("Password".into()),
-            x: 10,
-            y: 40,
-            w: 200,
-            h: 24,
-            ..Default::default()
+            ..pw
         };
         assert_eq!(
-            ax.act(target, &pw, &AxAction::Insert("x".into())),
+            ax.act(target, &named, &AxAction::Insert("x".into())),
             Err("stale_target".into())
         );
     }
