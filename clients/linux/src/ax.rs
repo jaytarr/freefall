@@ -196,6 +196,7 @@ mod tests {
             keep: Some(vec![region]),
             windows: Some(1),
             hide: Vec::new(),
+            target_pid: Some(owner.pid),
             hide_password_managers: true,
         };
         assert!(capture.grab(1, &plan).unwrap_err().contains("stale_target"));
