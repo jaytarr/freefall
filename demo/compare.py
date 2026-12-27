@@ -91,11 +91,11 @@ async def run(executable, selected):
         return result.result()
 
 async def main():
-    stage("Starting the baseline", "main a85dec9  ·  --private pid:<fixture>")
+    stage("Starting the baseline", "main b619728  ·  --private pid:<fixture>")
     before = await run(baseline, False)
-    stage("Before   ·   main a85dec9", "Controls the brain received:", *(f"  {title}" for title in sorted(before)), "", "FAIL: the sibling control is visible to the brain.")
+    stage("Before   ·   main b619728", "Controls the brain received:", *(f"  {title}" for title in sorted(before)), "", "FAIL: the sibling control is visible to the brain.")
     await asyncio.sleep(5.5)
-    stage("Applying the same check to PR #2868", '72dfbbb  ·  --private pid:<fixture> --window-title "Selected fixture"')
+    stage("Applying the same check to PR #2868", 'de906ee  ·  --private pid:<fixture> --window-title "Selected fixture"')
     await asyncio.sleep(1.3)
     await run(patched, True)
     stage("After   ·   PR #2868", "Controls the brain received:", "  Selected button", "", "PASS: only the selected button activated.", "The frame was blank. The sibling received no input.")

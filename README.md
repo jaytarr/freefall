@@ -9,7 +9,7 @@ The video records an isolated Xvfb display with two GTK windows in one process. 
 
 ## Test the baseline
 
-In a disposable checkout of Freefall main at `a85dec96ac00fbbd59b36a1f308a3b57c9a1c16a`:
+In a disposable checkout of Freefall main at `b619728a38d37d1a084d00f8411d0ddbf82c67bb`:
 
 ```sh
 git apply "/path/to/evidence/baseline-regression.patch"
@@ -20,7 +20,7 @@ The assertion fails because the sibling control reaches the element table.
 
 ## Test the pull request
 
-In a checkout of `72dfbbb09c13b33cfdd8a1f7a55794113eaad652`:
+In a checkout of `de906ee5ac6fd28c7b8eda64b0ef96125997a60f`:
 
 ```sh
 cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux -p freefall-client-core --features freefall-linux/pipewire
