@@ -1,0 +1,25 @@
+--- a/clients/linux/src/ax.rs
++++ b/clients/linux/src/ax.rs
+@@ -74,6 +74,22 @@
+     use std::collections::HashMap;
+ 
+     #[test]
++    fn baseline_window_scope_excludes_a_same_process_sibling() {
++        let owner = TargetBinding { pid: 10, start_time: 7 };
++        let mut bus = FakeBus::fixture();
++        let app = obj(":1.5", "/org/a11y/atspi/accessible/root");
++        let sibling = obj(":1.5", "/sibling");
++        let sibling_button = obj(":1.5", "/sibling-button");
++        bus.nodes.get_mut(&app).unwrap().1.push(sibling.clone());
++        bus.add(sibling, "frame", 23, "Freefall Fixture", [100, 100, 400, 300], vec![sibling_button.clone()], None);
++        bus.add(sibling_button, "push button", 43, "Sibling", [110, 110, 80, 30], vec![], None);
++        let mut ax = AtspiAx::new(bus, Box::new(Alive(HashMap::from([(10, 7)]))));
++        let size = [320, 240];
++        let (table, _) = element_table(&ax.tree(owner, [100.0, 100.0, 400.0, 300.0], size).unwrap(), owner, size);
++        assert!(!table.iter().any(|e| e.title.as_deref() == Some("Sibling")), "sibling control reached the element table");
++    }
++
++    #[test]
+     fn acts_on_the_listed_object_and_refuses_stale_ones() {
+         let target = TargetBinding { pid: 10, start_time: 7 };
+         let mut ax = AtspiAx::new(FakeBus::fixture(), Box::new(Alive(HashMap::from([(10, 7)]))));
