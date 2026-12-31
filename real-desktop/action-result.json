@@ -1,0 +1,79 @@
+{
+  "before": {
+    "commands": [
+      "say \"The accessibility list is unavailable, so I stopped without opening the popover or editing any file.\"",
+      "done \"Stopped: no numbered Document Properties element was available in the accessibility list. No file was edited.\""
+    ],
+    "action_results": [
+      {
+        "at": 5.530828095,
+        "cmd_id": "c_000000000001",
+        "observed": {
+          "via": "noop"
+        },
+        "ok": true
+      },
+      {
+        "at": 9.447405336,
+        "cmd_id": "c_000000000002",
+        "observed": {
+          "via": "noop"
+        },
+        "ok": true
+      }
+    ],
+    "task_outcome": [
+      {
+        "state": "active",
+        "notes": []
+      },
+      {
+        "state": "stopped",
+        "notes": [
+          "Not finished: model said done, and the offline 'local' checker cannot see the screen to confirm it (set a decider that reads screenshots to check done)"
+        ]
+      }
+    ]
+  },
+  "after": {
+    "commands": [
+      "press #4",
+      "done \"Pressed Document Properties once and left the popover open. No file was edited.\""
+    ],
+    "action_results": [
+      {
+        "at": 3.9348801460000002,
+        "cmd_id": "c_000000000001",
+        "observed": {
+          "element": {
+            "label": null,
+            "role": "button",
+            "title": "Document Properties"
+          },
+          "via": "ax-press"
+        },
+        "ok": true
+      },
+      {
+        "at": 9.306391874,
+        "cmd_id": "c_000000000002",
+        "observed": {
+          "via": "noop"
+        },
+        "ok": true
+      }
+    ],
+    "task_outcome": [
+      {
+        "state": "active",
+        "notes": []
+      },
+      {
+        "state": "stopped",
+        "notes": [
+          "Not finished: model said done, and the offline 'local' checker cannot see the screen to confirm it (set a decider that reads screenshots to check done)"
+        ]
+      }
+    ]
+  }
+}
